@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://meridian.example/schemas/agent-message-1.0.json",
+  "title": "Meridian Agent Message Protocol",
+  "description": "Versioned inter-agent message with envelope, authentication metadata, payload, routing metadata, and response state. Example URI is a reserved documentation namespace.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["envelope", "authentication", "payload", "metadata", "response"],
+  "properties": {
+    "envelope": { "$ref": "#/$defs/envelope" },
+    "authentication": { "$ref": "#/$defs/authentication" },
+    "payload": { "$ref": "#/$defs/payload" },
+    "metadata": { "$ref": "#/$defs/metadata" },
+    "response": { "$ref": "#/$defs/response" }
+  },
+  "$defs": {
+    "agentId": { "type": "string", "enum": ["TM", "CS", "RU", "RG", "COORDINATOR", "HUMAN_WORKBENCH", "SOURCE_GATEWAY"] },
+    "priority": { "type": "string", "enum": ["P1_CRITICAL", "P2_HIGH", "P3_MEDIUM", "P4_LOW", "P5_INFORMATIONAL"] },
+    "messageType": { "type": "string", "enum": ["ALERT", "QUERY", "RESPONSE", "UPDATE", "HEARTBEAT", "ESCALATION"] },
+    "identifier": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$" },
+    "envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["messageId", "messageType", "schemaVersion", "sender", "recipient", "caseId", "correlationId", "causationId", "priority", "createdAt", "expiresAt", "idempotencyKey"],
+      "properties": {
+        "messageId": { "$ref": "#/$defs/identifier" },
+        "messageType": { "$ref": "#/$defs/messageType" },
+        "schemaVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "sender": { "$ref": "#/$defs/agentId" },
+        "recipient": { "$ref": "#/$defs/agentId" },
+        "caseId": { "$ref": "#/$defs/identifier" },
+        "correlationId": { "$ref": "#/$defs/identifier" },
+        "causationId": { "type": ["string", "null"], "maxLength": 128 },
+        "priority": { "$ref": "#/$defs/priority" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "idempotencyKey": { "$ref": "#/$defs/identifier" }
+      }
+    },
+    "authentication": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["principalId", "authMethod", "credentialRef", "keyId", "signature", "issuedAt"],
+      "properties": {
+        "principalId": { "$ref": "#/$defs/identifier" },
+        "authMethod": { "type": "string", "enum": ["MTLS", "SIGNED_BROKER_ENVELOPE"] },
+        "credentialRef": { "$ref": "#/$defs/identifier", "description": "Reference only; never a secret or bearer token." },
+        "keyId": { "$ref": "#/$defs/identifier" },
+        "signature": { "type": "string", "minLength": 16, "maxLength": 2048 },
+        "issuedAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "evidenceReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidenceId", "sourceSystem", "sourceLocator", "sha256", "observedAt", "classification", "accessPolicyRef"],
+      "properties": {
+        "evidenceId": { "$ref": "#/$defs/identifier" },
+        "sourceSystem": { "$ref": "#/$defs/identifier" },
+        "sourceLocator": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+        "observedAt": { "type": "string", "format": "date-time" },
+        "classification": { "type": "string", "enum": ["PUBLIC_REGULATORY", "INTERNAL", "CONFIDENTIAL_CASE", "RESTRICTED_PERSONAL_FINANCIAL", "SECURITY_SECRET"] },
+        "accessPolicyRef": { "$ref": "#/$defs/identifier" },
+        "excerpt": { "type": ["string", "null"], "maxLength": 2000 },
+        "sourceVersion": { "type": ["string", "null"], "maxLength": 128 }
+      }
+    },
+    "score": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "algorithmVersion", "components", "uncertaintyCodes"],
+      "properties": {
+        "value": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "algorithmVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "components": {
+          "type": "object",
+          "propertyNames": { "enum": ["S", "A", "E", "D", "G", "P", "I", "F", "X", "K"] },
+          "additionalProperties": { "type": "number", "minimum": 0, "maximum": 1 },
+          "description": "Normalized factors in [0,1]. For riskScore, S/A/E/D/G are the corresponding MDEC raw 0-100 factors divided by 100; payload.details.attributes.riskFactors stores the raw integer factors. For confidence, P/I/F/X/K use the normalized factors in the MDEC confidence formula."
+        },
+        "uncertaintyCodes": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["MISSING_SOURCE", "STALE_EVIDENCE", "CONFLICTING_EVIDENCE", "LOW_COVERAGE", "UNVERIFIED_REGULATORY_SOURCE", "CLOCK_UNCERTAIN", "MODEL_LIMITATION"] } }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["subject", "summary", "status", "evidence", "riskScore", "confidence", "ruleVersion", "requestedAction", "details"],
+      "properties": {
+        "subject": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["FINDING", "NO_FINDING", "PARTIAL", "UNAVAILABLE", "ACKNOWLEDGED", "DECISION_REQUIRED", "COMPLETED", "REJECTED"] },
+        "evidence": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/evidenceReference" } },
+        "riskScore": { "$ref": "#/$defs/score" },
+        "confidence": { "$ref": "#/$defs/score" },
+        "ruleVersion": { "type": ["string", "null"], "maxLength": 128 },
+        "requestedAction": { "type": "string", "enum": ["NONE", "ANALYZE", "ACKNOWLEDGE", "REVIEW", "ESCALATE", "REGENERATE_REPORT"] },
+        "details": { "$ref": "#/$defs/detailsExtension" },
+        "supersedesMessageId": { "type": ["string", "null"], "maxLength": 128 },
+        "decisionReference": { "type": ["string", "null"], "maxLength": 128 }
+      }
+    },
+    "jsonValue": {
+      "anyOf": [
+        { "type": "null" },
+        { "type": "boolean" },
+        { "type": "number" },
+        { "type": "string" },
+        { "type": "array", "items": { "$ref": "#/$defs/jsonValue" } },
+        { "type": "object", "additionalProperties": { "$ref": "#/$defs/jsonValue" } }
+      ]
+    },
+    "detailsExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["extensionType", "extensionVersion", "attributes"],
+      "properties": {
+        "extensionType": { "type": "string", "enum": ["SCENARIO_TRACE", "AGENT_FINDING", "REGULATORY_UPDATE", "REPORT", "ESCALATION", "HEARTBEAT"] },
+        "extensionVersion": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "attributes": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": { "$ref": "#/$defs/jsonValue" },
+          "description": "JSON-valued extension map. Each extensionType/version pair must have a registered field contract; consumers reject unknown pairs."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "extensionType": { "const": "SCENARIO_TRACE" } }, "required": ["extensionType"] },
+          "then": {
+            "properties": {
+              "attributes": {
+                "required": ["scenarioId", "riskFactors", "evidenceLabels", "fixtureNotice"],
+                "properties": {
+                  "scenarioId": { "type": "string", "pattern": "^CS-[0-9]{2}$" },
+                  "riskFactors": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["S", "A", "E", "D", "G"],
+                    "properties": {
+                      "S": { "type": "integer", "minimum": 0, "maximum": 100 },
+                      "A": { "type": "integer", "minimum": 0, "maximum": 100 },
+                      "E": { "type": "integer", "minimum": 0, "maximum": 100 },
+                      "D": { "type": "integer", "minimum": 0, "maximum": 100 },
+                      "G": { "type": "integer", "minimum": 0, "maximum": 100 }
+                    }
+                  },
+                  "evidenceLabels": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 512 }, "maxItems": 1000 },
+                  "fixtureNotice": { "type": "string", "minLength": 1, "maxLength": 512 },
+                  "finalDisposition": { "type": "string", "maxLength": 128 },
+                  "authorizedResolutionAssumptions": { "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 1024 }, "maxItems": 100 }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["traceId", "spanId", "region", "jurisdictions", "dataClassification", "attempt", "producerVersion", "sourceEventIds", "tags"],
+      "properties": {
+        "traceId": { "$ref": "#/$defs/identifier" },
+        "spanId": { "$ref": "#/$defs/identifier" },
+        "region": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "jurisdictions": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 2, "maxLength": 16 } },
+        "dataClassification": { "type": "string", "enum": ["PUBLIC_REGULATORY", "INTERNAL", "CONFIDENTIAL_CASE", "RESTRICTED_PERSONAL_FINANCIAL", "SECURITY_SECRET"] },
+        "attempt": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "producerVersion": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sourceEventIds": { "type": "array", "uniqueItems": true, "maxItems": 1000, "items": { "$ref": "#/$defs/identifier" } },
+        "tags": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 256 } },
+        "deadlineAt": { "type": ["string", "null"], "format": "date-time" },
+        "supersedesCaseVersion": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["required", "status", "acknowledgedMessageId", "respondBy", "reasonCode"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["NOT_REQUIRED", "PENDING", "ACK", "NACK", "COMPLETED", "TIMED_OUT"] },
+        "acknowledgedMessageId": { "type": ["string", "null"], "maxLength": 128 },
+        "respondBy": { "type": ["string", "null"], "format": "date-time" },
+        "reasonCode": { "type": ["string", "null"], "maxLength": 128 }
+      }
+    }
+  }
+}

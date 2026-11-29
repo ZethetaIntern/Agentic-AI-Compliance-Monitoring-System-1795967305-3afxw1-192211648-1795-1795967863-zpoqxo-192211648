@@ -1,0 +1,27 @@
+﻿# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+
+# Python environments and cache
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Temporary files
+.stage_pdf_extract_tmp/
+*.tmp
+*.log
+
+# Original assignment document
+463548B_Agentic_AI_Compliance_Monitoring_System.docx (1).pdf
+
+# Operating system files
+.DS_Store
+Thumbs.db
