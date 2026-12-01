@@ -12,7 +12,17 @@ venv/
 env/
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
+.ruff_cache/
+*.db
+*.sqlite
+*.sqlite3
+backend/.ruff_cache/
+backend/htmlcov/
+backend/coverage.xml
+dashboard/node_modules/
+dashboard/dist/
 
 # Temporary files
 .stage_pdf_extract_tmp/
