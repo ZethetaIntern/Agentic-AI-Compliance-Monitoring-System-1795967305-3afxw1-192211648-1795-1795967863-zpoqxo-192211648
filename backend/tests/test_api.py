@@ -301,6 +301,25 @@ def test_production_api_enforces_role_tokens(client, monkeypatch):
     assert client.post("/api/v1/settings/provider-check", headers=admin_headers).status_code == 200
 
 
+@pytest.mark.parametrize(
+    ("database_url", "expected"),
+    [
+        ("postgres://user:password@host/db", "postgresql+psycopg://user:password@host/db"),
+        ("postgresql://user:password@host/db", "postgresql+psycopg://user:password@host/db"),
+        ("sqlite:///./local.db", "sqlite:///./local.db"),
+    ],
+)
+def test_database_url_normalizes_to_psycopg3(database_url, expected):
+    assert get_settings().model_copy(update={"database_url": database_url}).sqlalchemy_database_url == expected
+
+
+def test_production_frontend_environment_targets_render_api():
+    path = Path(__file__).resolve().parents[2] / "dashboard" / ".env.production"
+    assert path.read_text(encoding="utf-8").strip() == (
+        "VITE_API_BASE_URL=https://agentic-compliance-api.onrender.com/api/v1"
+    )
+
+
 def test_gemini_status_and_explicit_connectivity_probe(client, monkeypatch):
     unconfigured = get_settings().model_copy(update={"gemini_api_key": ""})
     monkeypatch.setattr("app.api.routes.get_settings", lambda: unconfigured)

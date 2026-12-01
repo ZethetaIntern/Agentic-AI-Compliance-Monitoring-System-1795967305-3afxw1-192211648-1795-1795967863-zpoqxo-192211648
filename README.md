@@ -99,7 +99,7 @@ Core routes include `/health`, `/api/v1/agents`, `/api/v1/cases`, case evidence/
 
 ## Deployment
 
-Frontend and backend are separate deployment units. The Vercel deployment is not modified by local development. Configure Vercel’s project root as `dashboard`, build command `npm run build`, output `dist`, and frontend variable `VITE_API_BASE_URL` to the hosted backend API base ending in `/api/v1`. Configure backend CORS with the exact deployed frontend origin. Details: [deployment guide](docs/deployment-guide.md).
+The existing Render services are [agentic-compliance-dashboard.onrender.com](https://agentic-compliance-dashboard.onrender.com) and [agentic-compliance-api.onrender.com](https://agentic-compliance-api.onrender.com), with API docs at [agentic-compliance-api.onrender.com/docs](https://agentic-compliance-api.onrender.com/docs). The frontend returned HTTP 200 during the latest check; the backend health request timed out, so API/database readiness is not verified. These are configured service URLs, not a claim that deployment is healthy. The production frontend build uses `dashboard/.env.production` to target the API at `/api/v1`. The Render API Docker build requires repository root as context and `backend/Dockerfile` as the Dockerfile. Configure the database using its Render internal URL, run Alembic migrations, and set `CORS_ORIGINS` to `https://agentic-compliance-dashboard.onrender.com`. See [deployment guide](docs/deployment-guide.md) for required production secrets and limitations.
 
 ## Security limitations
 

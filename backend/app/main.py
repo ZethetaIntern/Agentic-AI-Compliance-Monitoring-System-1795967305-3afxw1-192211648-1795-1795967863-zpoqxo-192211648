@@ -90,7 +90,7 @@ if settings.app_env == "production":
     origins = [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()]
     if not origins or any(not origin.startswith("https://") or "*" in origin for origin in origins):
         raise RuntimeError("Production CORS_ORIGINS must contain exact HTTPS origins")
-    if not settings.database_url.startswith(("postgresql://", "postgresql+psycopg://")):
+    if not settings.database_url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://")):
         raise RuntimeError("Production requires PostgreSQL; SQLite is not supported")
 app.add_middleware(
     CORSMiddleware,

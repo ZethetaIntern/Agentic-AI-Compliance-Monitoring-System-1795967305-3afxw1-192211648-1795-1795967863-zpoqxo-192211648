@@ -3,7 +3,7 @@
 ## Intended hosting layout
 
 - Frontend: Vercel, project root `dashboard`, `npm run build`, output `dist`.
-- API: Render web service using the `backend/Dockerfile` container and the container health check at `/api/v1/health`.
+- API: Render web service with repository root as Docker build context and `backend/Dockerfile` as the Dockerfile. The image installs psycopg 3, normalizes Render's `postgres://` or `postgresql://` internal database URL to `postgresql+psycopg://`, runs `alembic upgrade head`, then starts Uvicorn on Render's `PORT`. Configure the health-check path as `/api/v1/health`.
 - Database: managed PostgreSQL. Set `DATABASE_URL` to a `postgresql+psycopg://` connection string. Do not use SQLite on an ephemeral host.
 - Browser to API: HTTPS only; set `VITE_API_BASE_URL` to the API origin plus `/api/v1`. Set backend `CORS_ORIGINS` to the exact Vercel origin.
 

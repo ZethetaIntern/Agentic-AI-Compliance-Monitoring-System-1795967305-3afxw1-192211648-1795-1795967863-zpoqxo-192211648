@@ -27,6 +27,15 @@ class Settings(BaseSettings):
     def llm_available(self) -> bool:
         return self.llm_provider == "gemini" and bool(self.gemini_api_key)
 
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        """Normalize Render's standard PostgreSQL URL to the installed psycopg 3 driver."""
+        if self.database_url.startswith("postgres://"):
+            return self.database_url.replace("postgres://", "postgresql+psycopg://", 1)
+        if self.database_url.startswith("postgresql://"):
+            return self.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+        return self.database_url
+
 
 @lru_cache
 def get_settings() -> Settings:
