@@ -11,6 +11,7 @@ from app.core.config import get_settings
 from app.db import Base, get_db
 from app.llm.providers.gemini import GeminiProvider
 from app.main import app
+from app.main import settings as app_settings
 
 
 @pytest.fixture
@@ -59,7 +60,8 @@ def test_case_analysis_review_and_report_lifecycle(client):
     assert client.get(f"/api/v1/cases/{case_id}/events/verify").json()["valid"]
     duplicate = client.post(f"/api/v1/cases/{case_id}/analyze")
     assert duplicate.status_code == 200
-    assert len(client.get(f"/api/v1/cases/{case_id}").json()["findings"]) == 4
+    # Incomplete analyses are retried instead of being incorrectly treated as cached success.
+    assert len(client.get(f"/api/v1/cases/{case_id}").json()["findings"]) == 8
     review = client.post(
         f"/api/v1/cases/{case_id}/review",
         json={
@@ -89,7 +91,7 @@ def test_csv_import_retains_invalid_rows(client):
         files={
             "file": (
                 "sample.csv",
-                b"amount,description\n12.5,normal\nnot-a-number,broken\n12.5,normal\n",
+                b"amount,description,timestamp\n12.5,normal,2026-01-01T12:00:00Z\nnot-a-number,broken,2026-01-01T12:00:00Z\n12.5,normal,2026-01-01T12:00:00Z\n",
                 "text/csv",
             )
         },
@@ -147,8 +149,12 @@ def test_scenario_execution_is_traceable_and_evidence_bounded(client, monkeypatc
     events = client.get(f"/api/v1/cases/{case_id}/events").json()
     event_types = [event["event_type"] for event in events]
     assert event_types.count("agent.completed") == 4
-    assert event_types.index("analysis.started") < event_types.index("analysis.completed")
-    assert event_types.index("analysis.completed") < event_types.index("report.generated")
+    completion_event = next(
+        event for event in ("analysis.completed", "analysis.incomplete") if event in event_types
+    )
+    assert completion_event == "analysis.incomplete"
+    assert event_types.index("analysis.started") < event_types.index(completion_event)
+    assert event_types.index(completion_event) < event_types.index("report.generated")
     assert client.get(f"/api/v1/cases/{case_id}/events/verify").json()["valid"]
     reports = client.get(f"/api/v1/cases/{case_id}/reports").json()
     assert reports and detail["title"] in reports[0]["content"]
@@ -162,7 +168,7 @@ def test_scenario_execution_is_traceable_and_evidence_bounded(client, monkeypatc
         assert "CS18_VERIFICATION_INCOMPLETE" in tm["uncertainty"]
 
 
-def test_cs18_structured_verified_fixture_is_suppressed_without_escalation(client):
+def test_cs18_client_fabricated_verification_is_not_trusted(client):
     case = client.post(
         "/api/v1/cases",
         json={
@@ -210,13 +216,13 @@ def test_cs18_structured_verified_fixture_is_suppressed_without_escalation(clien
     result = client.post(f"/api/v1/cases/{case['id']}/analyze")
     assert result.status_code == 200
     tm = next(item for item in result.json()["findings"] if item["agent_id"] == "TM")
-    assert tm["status"] == "NO_FINDING"
-    assert "SUPPRESSED_VERIFIED" in tm["summary"]
-    assert client.get(f"/api/v1/cases/{case['id']}").json()["status"] == "ANALYZED"
+    assert tm["status"] == "REVIEW_REQUIRED"
+    assert "SUPPRESSED_VERIFIED" not in tm["summary"]
+    assert client.get(f"/api/v1/cases/{case['id']}").json()["status"] == "REVIEW_REQUIRED"
     open_for_case = [
         item for item in client.get("/api/v1/escalations").json() if item["case_id"] == case["id"]
     ]
-    assert not open_for_case
+    assert open_for_case
 
 
 def test_cs20_records_all_four_agents_and_report_provenance(client):
@@ -250,6 +256,12 @@ def test_regulatory_source_requires_explicit_allowlist(client, monkeypatch):
         "app.api.routes.get_settings",
         lambda: settings.model_copy(update={"regulatory_allowed_domains": "example.gov"}),
     )
+    monkeypatch.setattr(
+        "app.api.routes.socket.getaddrinfo",
+        lambda *args, **kwargs: [
+            (2, 1, 6, "", ("93.184.216.34", 443))
+        ],
+    )
     denied = client.post(
         "/api/v1/sources", json={"name": "Untrusted", "url": "https://example.com/rule"}
     )
@@ -258,6 +270,54 @@ def test_regulatory_source_requires_explicit_allowlist(client, monkeypatch):
         "/api/v1/sources", json={"name": "Configured source", "url": "https://example.gov/rule"}
     )
     assert accepted.status_code == 201
+
+
+def test_regulatory_source_rejects_private_dns_results(client, monkeypatch):
+    settings = get_settings().model_copy(update={"regulatory_allowed_domains": "example.gov"})
+    monkeypatch.setattr("app.api.routes.get_settings", lambda: settings)
+    monkeypatch.setattr(
+        "app.api.routes.socket.getaddrinfo",
+        lambda *args, **kwargs: [(2, 1, 6, "", ("127.0.0.1", 443))],
+    )
+    result = client.post(
+        "/api/v1/sources", json={"name": "Private target", "url": "https://example.gov/rule"}
+    )
+    assert result.status_code == 422
+
+
+def test_production_api_enforces_role_tokens(client, monkeypatch):
+    monkeypatch.setattr(app_settings, "app_env", "production")
+    monkeypatch.setattr(app_settings, "api_viewer_token", "v" * 40)
+    monkeypatch.setattr(app_settings, "api_reviewer_token", "r" * 40)
+    monkeypatch.setattr(app_settings, "api_admin_token", "a" * 40)
+    assert client.get("/api/v1/cases").status_code == 401
+    viewer_headers = {"Authorization": f"Bearer {'v' * 40}"}
+    reviewer_headers = {"Authorization": f"Bearer {'r' * 40}"}
+    admin_headers = {"Authorization": f"Bearer {'a' * 40}"}
+    assert client.get("/api/v1/cases", headers=viewer_headers).status_code == 200
+    assert client.post("/api/v1/cases", headers=viewer_headers, json={"title": "No write"}).status_code == 403
+    assert client.post("/api/v1/cases", headers=reviewer_headers, json={"title": "Role test"}).status_code == 201
+    assert client.post("/api/v1/settings/provider-check", headers=reviewer_headers).status_code == 403
+    assert client.post("/api/v1/settings/provider-check", headers=admin_headers).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("database_url", "expected"),
+    [
+        ("postgres://user:password@host/db", "postgresql+psycopg://user:password@host/db"),
+        ("postgresql://user:password@host/db", "postgresql+psycopg://user:password@host/db"),
+        ("sqlite:///./local.db", "sqlite:///./local.db"),
+    ],
+)
+def test_database_url_normalizes_to_psycopg3(database_url, expected):
+    assert get_settings().model_copy(update={"database_url": database_url}).sqlalchemy_database_url == expected
+
+
+def test_production_frontend_environment_targets_render_api():
+    path = Path(__file__).resolve().parents[2] / "dashboard" / ".env.production"
+    assert path.read_text(encoding="utf-8").strip() == (
+        "VITE_API_BASE_URL=https://agentic-compliance-api.onrender.com/api/v1"
+    )
 
 
 def test_gemini_status_and_explicit_connectivity_probe(client, monkeypatch):

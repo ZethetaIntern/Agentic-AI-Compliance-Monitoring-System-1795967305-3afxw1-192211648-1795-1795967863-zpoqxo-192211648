@@ -9,7 +9,7 @@ class Base(DeclarativeBase):
 
 
 def _engine():
-    url = get_settings().database_url
+    url = get_settings().sqlalchemy_database_url
     return create_engine(
         url,
         connect_args={"check_same_thread": False} if url.startswith("sqlite") else {},

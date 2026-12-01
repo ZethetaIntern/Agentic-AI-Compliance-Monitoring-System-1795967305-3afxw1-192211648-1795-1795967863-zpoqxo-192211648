@@ -23,11 +23,19 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
     evidence_ids = sorted(e.id for e in evidence)
     previous_run = db.scalar(
         select(AuditEvent)
-        .where(AuditEvent.case_id == case.id, AuditEvent.event_type == "analysis.completed")
+        .where(
+            AuditEvent.case_id == case.id,
+            AuditEvent.event_type.in_(["analysis.completed", "analysis.incomplete"]),
+        )
         .order_by(AuditEvent.sequence.desc())
         .limit(1)
     )
-    if previous_run and previous_run.details.get("evidence_ids") == evidence_ids:
+    if (
+        previous_run
+        and previous_run.event_type == "analysis.completed"
+        and previous_run.details.get("coverage_complete") is True
+        and previous_run.details.get("evidence_ids") == evidence_ids
+    ):
         append_event(
             db,
             case,
@@ -44,6 +52,7 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
     append_event(db, case, "analysis.started", {"agent_order": [a.agent_id for a in AGENTS]})
     db.flush()
     findings = []
+    failed_agents = []
     for agent in AGENTS:
         start = time.monotonic()
         try:
@@ -51,11 +60,27 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
                 agent.run(case, evidence), timeout=get_settings().agent_timeout_seconds
             )
         except Exception as exc:  # noqa: BLE001 - isolate agent failures and keep case processing alive
+            failed_agents.append(agent.agent_id)
+            finding = Finding(
+                case_id=case.id,
+                agent_id=agent.agent_id,
+                status="UNAVAILABLE",
+                summary="Agent execution failed; coverage is incomplete.",
+                explanation=f"Execution failed with {type(exc).__name__}; retry is available.",
+                risk_score=0,
+                confidence=0,
+                evidence_ids=[],
+                uncertainty=["AGENT_EXECUTION_FAILED", "ANALYSIS_COVERAGE_INCOMPLETE"],
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+            db.add(finding)
+            db.flush()
+            findings.append(finding)
             append_event(
                 db,
                 case,
                 "agent.failed",
-                {"agent_id": agent.agent_id, "error_type": type(exc).__name__},
+                {"agent_id": agent.agent_id, "finding_id": finding.id, "error_type": type(exc).__name__},
             )
             continue
         finding = Finding(
@@ -97,6 +122,8 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
         case.status = (
             "AWAITING_REVIEW" if any(f.status == "FINDING" for f in material) else "REVIEW_REQUIRED"
         )
+    elif failed_agents or any(f.status in {"UNAVAILABLE", "REVIEW_REQUIRED"} for f in findings):
+        case.status = "REVIEW_REQUIRED"
     else:
         case.status = "ANALYZED"
     supporting = {
@@ -144,7 +171,7 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
     append_event(
         db,
         case,
-        "analysis.completed",
+        "analysis.incomplete" if failed_agents or any(f.status == "UNAVAILABLE" for f in findings) else "analysis.completed",
         {
             "risk_score": case.risk_score,
             "confidence": case.confidence,
@@ -152,6 +179,8 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
             "conflict": conflict,
             "evidence_ids": evidence_ids,
             "finding_ids": [f.id for f in findings],
+            "failed_agents": failed_agents,
+            "coverage_complete": not failed_agents and all(f.status != "UNAVAILABLE" for f in findings),
         },
     )
     snapshot = {
@@ -160,6 +189,7 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
         "description": case.description,
         "risk_score": case.risk_score,
         "confidence": case.confidence,
+        "coverage_complete": not failed_agents and all(f.status != "UNAVAILABLE" for f in findings),
         "priority": case.priority,
         "findings": [
             {
@@ -170,8 +200,30 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
             }
             for f in findings
         ],
+        "coverage": {
+            "complete": not failed_agents and all(f.status != "UNAVAILABLE" for f in findings),
+            "failed_agents": failed_agents,
+            "unavailable_agents": [f.agent_id for f in findings if f.status == "UNAVAILABLE"],
+        },
+        "agent_disagreements": [
+            {"evidence_id": evidence_id, "statuses": [f.status for f in findings if evidence_id in f.evidence_ids]}
+            for evidence_id in evidence_ids
+            if len({f.status for f in findings if evidence_id in f.evidence_ids}) > 1
+        ],
+        "human_decisions": [
+            {"reviewer": review.reviewer, "decision": review.decision, "notes": review.notes,
+             "created_at": review.created_at.isoformat()}
+            for review in case.reviews
+        ],
         "evidence": [
-            {"id": e.id, "kind": e.kind, "source": e.source, "summary": e.summary} for e in evidence
+            {
+                "id": e.id,
+                "kind": e.kind,
+                "source": e.source,
+                "summary": e.summary,
+                "provenance": e.provenance,
+            }
+            for e in evidence
         ],
     }
     snapshot["snapshot_sha256"] = hashlib.sha256(
@@ -186,8 +238,28 @@ async def analyze_case(db: Session, case: Case) -> list[Finding]:
                 f"Status: {case.status}",
                 f"Risk: {case.risk_score} | Evidence confidence: {case.confidence}",
                 f"Snapshot SHA-256: {snapshot['snapshot_sha256']}",
+                f"Coverage complete: {snapshot['coverage']['complete']}",
+                f"Unavailable agents: {', '.join(snapshot['coverage']['unavailable_agents']) or 'None'}",
                 "",
                 *[f"{f.agent_id} ({f.status}): {f.summary} — {f.explanation}" for f in findings],
+                "",
+                "Evidence source references:",
+                *[
+                    f"{item['id']}: {item['source']}"
+                    for item in snapshot["evidence"]
+                ],
+                "",
+                "Agent disagreements:",
+                *[
+                    f"{item['evidence_id']}: {', '.join(item['statuses'])}"
+                    for item in snapshot["agent_disagreements"]
+                ],
+                "",
+                "Human decisions recorded before this report:",
+                *[
+                    f"{item['reviewer']} — {item['decision']}: {item['notes']}"
+                    for item in snapshot["human_decisions"]
+                ],
                 "",
                 "This report is decision support, not a legal finding. Human review is required where indicated.",
             ]

@@ -11,6 +11,20 @@ def test_missing_communication_is_unavailable_not_negative():
     assert "MISSING_COMMUNICATION_EVIDENCE" in result.uncertainty
 
 
+def test_client_authorization_claim_is_not_accepted():
+    evidence = Evidence(
+        id="communication-1",
+        case_id="case-1",
+        kind="COMMUNICATION",
+        source="client upload",
+        summary="synthetic message",
+        provenance={"authorized": True, "authorization_ref": "FABRICATED-REF"},
+    )
+    result = asyncio.run(CommunicationScanner().run(Case(title="Case"), [evidence]))
+    assert result.status == "UNAVAILABLE"
+    assert "COMMUNICATION_AUTHORIZATION_UNVERIFIED" in result.uncertainty
+
+
 def test_unavailable_regulatory_source_is_explicit():
     result = asyncio.run(RegulatoryTracker().run(Case(title="Case"), []))
     assert result.status == "UNAVAILABLE"
@@ -34,7 +48,38 @@ def test_cs18_does_not_suppress_without_verification():
     assert "CS18_VERIFICATION_INCOMPLETE" in result.uncertainty
 
 
-def test_cs18_suppresses_only_when_every_guard_passes():
+def test_transaction_monitor_structured_repeat_rule_has_benign_and_anomalous_examples():
+    from app.agents.transaction_monitor import TransactionMonitor
+
+    monitor = TransactionMonitor()
+    benign = Evidence(
+        id="benign",
+        case_id="case",
+        kind="TRANSACTION",
+        source="synthetic fixture",
+        summary="ordinary payment",
+        provenance={"data": {"amount": 125.0, "timestamp": "2026-01-01T10:00:00Z", "account_id": "A"}},
+    )
+    benign_result = asyncio.run(monitor.run(Case(title="Case"), [benign]))
+    assert benign_result.status == "NO_FINDING"
+    assert "RULE_VERSION:tm-patterns-1.0.0" in benign_result.uncertainty
+
+    repeated = [
+        Evidence(
+            id=f"repeat-{index}",
+            case_id="case",
+            kind="TRANSACTION",
+            source="synthetic fixture",
+            summary="ordinary payment",
+            provenance={"data": {"amount": 125.0, "timestamp": f"2026-01-01T10:0{index}:00Z", "account_id": "A"}},
+        )
+        for index in range(3)
+    ]
+    anomalous_result = asyncio.run(monitor.run(Case(title="Case"), repeated))
+    assert anomalous_result.status == "FINDING"
+
+
+def test_cs18_fabricated_provenance_never_suppresses():
     from app.agents.transaction_monitor import TransactionMonitor
 
     checks = {
@@ -71,8 +116,9 @@ def test_cs18_suppresses_only_when_every_guard_passes():
         demo=True,
     )
     result = asyncio.run(TransactionMonitor().run(Case(title="Case"), [evidence]))
-    assert result.status == "NO_FINDING"
-    assert "SUPPRESSED_VERIFIED" in result.uncertainty
+    assert result.status == "REVIEW_REQUIRED"
+    assert "SUPPRESSED_VERIFIED" not in result.uncertainty
+    assert "INDEPENDENT_SOURCE_VERIFICATION_UNAVAILABLE" in result.uncertainty
 
 
 def test_cs18_each_suppression_guard_is_mandatory():

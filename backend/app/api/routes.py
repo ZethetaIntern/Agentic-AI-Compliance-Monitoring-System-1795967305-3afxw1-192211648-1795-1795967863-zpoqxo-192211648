@@ -1,8 +1,11 @@
 import csv
 import hashlib
 import io
+import ipaddress
 import json
+import math
 import re
+import socket
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,6 +39,16 @@ from app.schemas import CaseCreate, EvidenceCreate, ReviewCreate, SourceCreate
 from app.services.audit import append_event, verify_events
 
 router = APIRouter()
+
+
+def csv_safe(value):
+    """Neutralize spreadsheet formula prefixes in untrusted exported values."""
+    if not isinstance(value, str):
+        return value
+    probe = value.lstrip(" \t\r\n")
+    if probe.startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
 
 
 def case_or_404(db: Session, case_id: str) -> Case:
@@ -180,6 +193,12 @@ def add_regulatory_source(payload: SourceCreate, db: Session = Depends(get_db)):
         )
     if hostname not in allowed:
         raise HTTPException(422, "Source hostname is not in REGULATORY_ALLOWED_DOMAINS")
+    try:
+        addresses = {item[4][0] for item in socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)}
+        if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+            raise HTTPException(422, "Source hostname resolves to a non-public address")
+    except socket.gaierror as exc:
+        raise HTTPException(422, "Source hostname could not be resolved safely") from exc
     if db.scalar(select(RegulatorySource).where(RegulatorySource.url == payload.url)):
         raise HTTPException(409, "Source URL is already configured")
     record = RegulatorySource(name=payload.name, url=payload.url, hostname=hostname)
@@ -507,6 +526,8 @@ async def analyze(case_id: str, db: Session = Depends(get_db)):
     return {
         "case_id": case.id,
         "status": case.status,
+        "coverage_complete": all(f.status != "UNAVAILABLE" for f in findings),
+        "unavailable_agents": [f.agent_id for f in findings if f.status == "UNAVAILABLE"],
         "priority": case.priority,
         "risk_score": case.risk_score,
         "confidence": case.confidence,
@@ -606,7 +627,12 @@ def review_case(case_id: str, payload: ReviewCreate, db: Session = Depends(get_d
         db,
         case,
         "human.review_recorded",
-        {"reviewer": payload.reviewer, "decision": payload.decision, "notes": payload.notes},
+        {
+            "reviewer_label": payload.reviewer,
+            "reviewer_identity_authenticated": False,
+            "decision": payload.decision,
+            "notes": payload.notes,
+        },
         actor=payload.reviewer,
     )
     db.commit()
@@ -678,7 +704,7 @@ def download_report(report_id: str, format: str = "pdf", db: Session = Depends(g
                     report.case_id,
                     item.get("agent_id"),
                     item.get("status"),
-                    item.get("summary"),
+                    csv_safe(item.get("summary")),
                     report.snapshot.get("risk_score"),
                     report.snapshot.get("confidence"),
                     ";".join(item.get("evidence_ids", [])),
@@ -729,7 +755,7 @@ async def import_csv(
         raise HTTPException(422, "CSV must be UTF-8 encoded") from exc
     reader = csv.DictReader(io.StringIO(decoded))
     required = (
-        {"amount", "description"}
+        {"amount", "description", "timestamp"}
         if kind == "transactions"
         else {"content", "timestamp", "authorization_ref"}
     )
@@ -743,9 +769,17 @@ async def import_csv(
             error = "required text field is empty"
         if kind == "transactions":
             try:
-                float(row.get("amount", ""))
+                amount = float(row.get("amount", ""))
+                if not math.isfinite(amount) or amount <= 0:
+                    error = "amount must be a finite positive number"
             except ValueError:
                 error = "amount must be numeric"
+            try:
+                transaction_time = datetime.fromisoformat(row.get("timestamp", ""))
+                if transaction_time.tzinfo is None:
+                    error = "timestamp must include a timezone"
+            except ValueError:
+                error = "timestamp must be an ISO 8601 date-time"
         else:
             try:
                 datetime.fromisoformat(row.get("timestamp", ""))
@@ -773,10 +807,6 @@ async def import_csv(
                     row.get("description", "") if kind == "transactions" else row.get("content", "")
                 )
                 provenance = {"source_file": file.filename, "row_number": number, "data": row}
-                if kind == "communications":
-                    provenance.update(
-                        {"authorized": True, "authorization_ref": row.get("authorization_ref")}
-                    )
                 db.add(
                     Evidence(
                         case_id=target_case.id,

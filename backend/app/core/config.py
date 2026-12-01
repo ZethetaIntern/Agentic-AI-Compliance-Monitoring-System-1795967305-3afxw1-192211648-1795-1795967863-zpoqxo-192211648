@@ -17,11 +17,24 @@ class Settings(BaseSettings):
     max_upload_mb: int = 10
     demo_mode: bool = True
     regulatory_allowed_domains: str = ""
+    api_viewer_token: str = ""
+    api_reviewer_token: str = ""
+    api_admin_token: str = ""
+    api_rate_limit_per_minute: int = 120
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @property
     def llm_available(self) -> bool:
         return self.llm_provider == "gemini" and bool(self.gemini_api_key)
+
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        """Normalize Render's standard PostgreSQL URL to the installed psycopg 3 driver."""
+        if self.database_url.startswith("postgres://"):
+            return self.database_url.replace("postgres://", "postgresql+psycopg://", 1)
+        if self.database_url.startswith("postgresql://"):
+            return self.database_url.replace("postgresql://", "postgresql+psycopg://", 1)
+        return self.database_url
 
 
 @lru_cache

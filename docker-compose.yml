@@ -13,7 +13,9 @@ services:
     volumes:
       - compliance-db:/var/lib/postgresql/data
   api:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-compliance}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your shell or local .env file}@db:5432/${POSTGRES_DB:-compliance}
       CORS_ORIGINS: http://localhost:5173
