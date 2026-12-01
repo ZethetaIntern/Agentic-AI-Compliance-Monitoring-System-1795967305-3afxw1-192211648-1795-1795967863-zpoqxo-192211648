@@ -10,26 +10,20 @@ class CommunicationScanner(Agent):
     agent_id = "CS"
 
     async def run(self, case: Case, evidence: list[Evidence]) -> AgentResult:
-        comm = [
-            e
-            for e in evidence
-            if e.kind == "COMMUNICATION"
-            and (e.provenance or {}).get("authorized") is True
-            and (e.provenance or {}).get("authorization_ref")
-        ]
-        if any(
-            e.kind == "COMMUNICATION" and (e.provenance or {}).get("authorized") is not True
-            for e in evidence
-        ):
+        submitted = [e for e in evidence if e.kind == "COMMUNICATION"]
+        # Authorization references and booleans arrive in untrusted request data.
+        # Until a trusted archive/authorization verifier is configured, never analyze them.
+        comm: list[Evidence] = []
+        if submitted:
             return AgentResult(
                 self.agent_id,
                 "UNAVAILABLE",
-                "Communication evidence lacks an authorization reference.",
-                "Content was not analyzed because the evidence is not marked as authorized.",
+                "Communication evidence could not be independently authorized.",
+                "Client-provided authorization flags and references are not proof. A trusted server-side authorization verifier is not configured; content was not analyzed.",
                 0,
                 0,
                 [],
-                ["COMMUNICATION_AUTHORIZATION_REQUIRED"],
+                ["COMMUNICATION_AUTHORIZATION_UNVERIFIED"],
             )
         if not comm:
             return AgentResult(

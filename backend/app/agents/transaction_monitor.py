@@ -1,3 +1,6 @@
+import math
+from datetime import datetime
+
 from app.agents.base import Agent, AgentResult
 from app.domain.scoring import evidence_confidence, risk_score
 from app.models import Case, Evidence
@@ -5,6 +8,7 @@ from app.models import Case, Evidence
 
 class TransactionMonitor(Agent):
     agent_id = "TM"
+    rule_version = "tm-patterns-1.0.0"
 
     async def run(self, case: Case, evidence: list[Evidence]) -> AgentResult:
         tx = [e for e in evidence if e.kind == "TRANSACTION"]
@@ -21,41 +25,34 @@ class TransactionMonitor(Agent):
             )
         text = " ".join(e.summary.lower() for e in tx)
         if "block" in text and any(marker in text for marker in ("trade", "execution", "million")):
-            required = (
-                "pre_arrangement_verified",
-                "trade_identity_match",
-                "supporting_documentation_verified",
-                "integrity_verified",
-                "no_contradiction",
-                "coverage_complete",
-                "source_authenticated",
-            )
-            verified = all(
-                any((e.provenance or {}).get(key) is True for e in tx) for key in required
-            )
+            # Provenance supplied with an evidence upload is an untrusted client claim.
+            # No configured server-side source verifier exists, so suppression is disabled.
             confidence = evidence_confidence(tx)
-            if verified and confidence >= 80:
-                return AgentResult(
-                    self.agent_id,
-                    "NO_FINDING",
-                    "SUPPRESSED_VERIFIED: documented legitimate block-trade evidence passed every required check.",
-                    "Narrow CS-18 suppression rule passed; disposition remains auditable. This does not generalize to other block trades.",
-                    0,
-                    100,
-                    [e.id for e in tx],
-                    ["SUPPRESSED_VERIFIED"],
-                )
             return AgentResult(
                 self.agent_id,
                 "REVIEW_REQUIRED",
-                "Block-trade indicator requires review because legitimacy evidence or confidence is insufficient.",
-                "No automatic suppression: every verification check must pass and evidence confidence must be at least 80.",
+                "Block-trade indicator requires review; source verification is unavailable.",
+                "Client-supplied provenance and verification flags are not trusted. No independent server-side verifier is configured, so this evidence cannot suppress an alert.",
                 51,
                 confidence,
                 [e.id for e in tx],
-                ["CS18_VERIFICATION_INCOMPLETE"],
+                ["CS18_VERIFICATION_INCOMPLETE", "INDEPENDENT_SOURCE_VERIFICATION_UNAVAILABLE"],
             )
-        flagged = any(
+        structured = []
+        for item in tx:
+            data = (item.provenance or {}).get("data", {})
+            try:
+                amount = float(data["amount"])
+                timestamp = datetime.fromisoformat(str(data["timestamp"]))
+                if math.isfinite(amount) and amount > 0 and timestamp.tzinfo is not None:
+                    structured.append((item, amount, timestamp, str(data.get("account_id", ""))))
+            except (KeyError, TypeError, ValueError):
+                continue
+        repeated_same_amount = any(
+            account and sum(1 for _, value, _, other_account in structured if value == amount and other_account == account) >= 3
+            for _, amount, _, account in structured
+        )
+        keyword_flag = any(
             w in text
             for w in (
                 "unusual",
@@ -68,6 +65,7 @@ class TransactionMonitor(Agent):
                 "front-run",
             )
         )
+        flagged = keyword_flag or repeated_same_amount
         risk = risk_score(72 if flagged else 15, 70 if flagged else 20, 50, 45, 25)
         confidence = evidence_confidence(tx)
         return AgentResult(
@@ -76,9 +74,9 @@ class TransactionMonitor(Agent):
             "Transaction pattern requires review."
             if flagged
             else "No configured transaction indicator was found in the supplied records.",
-            "Rule-based indicator scan over submitted evidence; not a determination of intent or wrongdoing.",
+            f"Deterministic rule set {self.rule_version} checked text indicators and validated structured transaction fields; not a determination of intent or wrongdoing.",
             risk if flagged else 0,
             confidence,
             [e.id for e in tx],
-            ["SYNTHETIC_DEMO_DATA"] if any(e.demo for e in tx) else [],
+            (["SYNTHETIC_DEMO_DATA"] if any(e.demo for e in tx) else []) + [f"RULE_VERSION:{self.rule_version}"],
         )

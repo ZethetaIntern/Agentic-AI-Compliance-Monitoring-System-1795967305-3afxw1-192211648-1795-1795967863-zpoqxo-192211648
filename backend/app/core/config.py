@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     max_upload_mb: int = 10
     demo_mode: bool = True
     regulatory_allowed_domains: str = ""
+    api_viewer_token: str = ""
+    api_reviewer_token: str = ""
+    api_admin_token: str = ""
+    api_rate_limit_per_minute: int = 120
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @property

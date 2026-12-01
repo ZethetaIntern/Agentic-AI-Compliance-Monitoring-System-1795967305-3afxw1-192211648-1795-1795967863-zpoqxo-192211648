@@ -1,19 +1,36 @@
 # Deployment Guide
 
-Local Windows instructions are in the root README. Frontend and backend deploy independently; nothing in this guide publishes or changes the existing Vercel deployment.
+## Intended hosting layout
 
-## Backend host
+- Frontend: Vercel, project root `dashboard`, `npm run build`, output `dist`.
+- API: Render web service using the `backend/Dockerfile` container and the container health check at `/api/v1/health`.
+- Database: managed PostgreSQL. Set `DATABASE_URL` to a `postgresql+psycopg://` connection string. Do not use SQLite on an ephemeral host.
+- Browser to API: HTTPS only; set `VITE_API_BASE_URL` to the API origin plus `/api/v1`. Set backend `CORS_ORIGINS` to the exact Vercel origin.
 
-Use a Python 3.12 runtime. Install from `backend/` with `pip install .`, then run `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. Supply `DATABASE_URL`, `CORS_ORIGINS`, and any Gemini key through the host's secret/configuration facility. SQLite is appropriate only for local development or a single-instance disposable demo; use PostgreSQL with reviewed migrations for hosted multi-user use. The prototype has no authentication and should not be exposed publicly.
+This layout is deployment configuration guidance only. No Render or Vercel service has been provisioned or deployed by this repository change. Do not publish a live URL until both services are provisioned and verified.
 
-For local container development, `docker compose up --build` starts PostgreSQL and the API. Set `POSTGRES_PASSWORD` in your shell or an untracked local `.env` file before starting Compose; there is no committed password fallback. The API port is bound to loopback. Do not use real customer data or expose this unauthenticated prototype to a public network.
+## Backend environment
 
-## Existing Vercel frontend
+Configure these in the backend host's secret/environment settings, never in Git or Vercel frontend variables:
 
-Keep Vercel project root at `dashboard`, build command `npm run build`, output directory `dist`, install command `npm install`. Configure `VITE_API_BASE_URL` to the hosted API URL ending in `/api/v1`, then redeploy the frontend only when explicitly desired. Configure backend `CORS_ORIGINS` with the exact Vercel origin (scheme and hostname, no wildcard). Do not put `GEMINI_API_KEY` in Vercel frontend variables.
+- `APP_ENV=production`
+- `DATABASE_URL` for managed PostgreSQL
+- `CORS_ORIGINS` with the exact frontend origin
+- `API_VIEWER_TOKEN`, `API_REVIEWER_TOKEN`, and `API_ADMIN_TOKEN`, each a separate randomly generated secret with at least 32 characters
+- `API_RATE_LIMIT_PER_MINUTE` (default `120`); uploads are limited to 10 requests per minute per client
+- `GEMINI_API_KEY` only when Gemini is intentionally enabled
+- `DEMO_MODE=true` unless synthetic fixture seeding has been deliberately disabled
 
-For local Vite, set `VITE_API_BASE_URL=http://localhost:8000/api/v1` in `dashboard/.env.local` if the default is unsuitable. Frontend env values are bundled and public.
+The role tokens are shared bearer credentials, not user accounts or SSO. Protect and rotate them through the host's secret manager. Never send them in URLs or logs. Production startup refuses absent, short, or duplicate role tokens. Viewer can read case data; reviewer can perform API writes; admin is required for settings and regulatory source operations. Health remains public for the platform's health probe. Rate limiting is in-process and resets on restart; use an edge/API gateway for distributed enforcement.
 
-## Build checks
+## Database and migrations
 
-From `dashboard/`, use `npm run build`; deploy the generated `dist/` directory. API docs are served at `/docs`. No deployment has been performed or verified as part of this local implementation.
+Run Alembic migrations as a release step with `alembic upgrade head` from `backend/`. Do not rely on SQLite or `Base.metadata.create_all` for production schema evolution. Backups, retention, region and recovery settings must be configured in the managed database provider. No real customer or regulated data is included or appropriate for this prototype.
+
+## Frontend environment
+
+Set `VITE_API_BASE_URL=https://<deployed-api-host>/api/v1` in Vercel. Values prefixed with `VITE_` are public and bundled into the browser; never put API role tokens or `GEMINI_API_KEY` there. The current dashboard does not provide an identity login flow, so it is not ready for direct public multi-user use with production bearer authentication. Add an identity provider and safe token delivery before exposing authenticated operations to end users.
+
+## Security and limitations
+
+No deployment or public URL is asserted here. Verify HTTPS, database connectivity, health, authorization, safe synthetic demo workflows, browser console, and host logs after provisioning. Keep demo data visibly synthetic. Local audit hash-chain verification is not an immutable checkpoint; reviewer names are free text, not authenticated identities. Client-supplied evidence provenance and authorization references are not independently verified. Therefore communication screening is unavailable for uploaded communication evidence and CS-18 cannot auto-suppress. DNS checks and disabled redirects reduce SSRF risk, but provider-level outbound network restrictions are still needed to address DNS rebinding. Regulatory retrieval records are candidates only; a human must validate interpretation and control mapping.

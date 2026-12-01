@@ -23,10 +23,9 @@ def evidence_confidence(evidence: list) -> int:
     }
     for item in evidence:
         provenance = item.provenance or {}
-        source_key = (
-            provenance.get("document_path") or provenance.get("source_system") or item.source
-        )
-        unique.setdefault(source_key, (item, provenance))
+        # Evidence and provenance arrive from clients in this prototype. Do not let
+        # caller-selected source labels merge records or assert source trust.
+        unique.setdefault(item.id, (item, provenance))
     if not unique:
         return 0
     scores = []
@@ -40,35 +39,19 @@ def evidence_confidence(evidence: list) -> int:
                 "authorization_ref",
                 "url",
                 "content_hash",
-                "source_authenticated",
-                "integrity_verified",
             )
             if provenance.get(k) not in (None, "", False)
         }
         completeness = (
             len(required_fields & present) / len(required_fields) if required_fields else 1.0
         )
-        p = (
-            1.0
-            if provenance.get("source_authenticated") is True
-            else 0.75
-            if provenance.get("source_file")
-            else 0.5
-        )
-        i = (
-            1.0
-            if provenance.get("integrity_verified") is True
-            else 0.75
-            if provenance.get("content_hash")
-            else 0.5
-        )
-        f = float(
-            provenance.get(
-                "freshness_score",
-                0.75 if provenance.get("timestamp") or data.get("timestamp") else 0.5,
-            )
-        )
-        x = 1.0 if provenance.get("independent_source_count", 1) >= 2 else 0.5
+        # No independent archive verifier, trusted timestamping, or second-source
+        # connector is configured, so client booleans, hashes, and freshness claims
+        # cannot increase trust components. Completeness only describes supplied fields.
+        p = 0.25
+        i = 0.5
+        f = 0.5
+        x = 0.5
         scores.append(confidence_score(p, i, f, x, completeness))
     return round_half_up(sum(scores) / len(scores))
 

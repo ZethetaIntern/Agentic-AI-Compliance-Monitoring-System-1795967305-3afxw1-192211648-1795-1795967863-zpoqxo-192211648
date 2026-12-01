@@ -5,7 +5,9 @@ const API = (import.meta.env.VITE_API_BASE_URL || "http://localhost:8000/api/v1"
 const nav = ["Overview", "Cases", "Investigation", "Agents", "Orchestration", "Scenarios", "Review queue", "Reports", "Regulatory sources", "Settings"];
 const agentName = { TM: "Transaction Monitor", CS: "Communication Scanner", RU: "Regulatory Update Tracker", RG: "Report Generator" };
 async function request(path, options = {}) {
-  const response = await fetch(`${API}${path}`, { headers: { "Content-Type": "application/json", ...options.headers }, ...options });
+  const token = sessionStorage.getItem("complianceApiToken");
+  const auth = token ? { Authorization: `Bearer ${token}` } : {};
+  const response = await fetch(`${API}${path}`, { headers: { "Content-Type": "application/json", ...auth, ...options.headers }, ...options });
   if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.detail || `Request failed (${response.status})`); }
   return response.json();
 }
@@ -34,6 +36,25 @@ export default function App() {
   const [priorityFilter, setPriorityFilter] = useState("");
   const [casePage, setCasePage] = useState(0);
   const [notice, setNotice] = useState("");
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [tokenSet, setTokenSet] = useState(Boolean(sessionStorage.getItem("complianceApiToken")));
+
+  function saveApiToken(event) {
+    event.preventDefault();
+    sessionStorage.setItem("complianceApiToken", tokenDraft);
+    setTokenSet(Boolean(tokenDraft));
+    setTokenDraft("");
+    refresh();
+  }
+  function clearApiToken() {
+    sessionStorage.removeItem("complianceApiToken");
+    setTokenSet(false);
+    setSummary(null);
+    setCases([]);
+    setDetail(null);
+    setEvents([]);
+    setReports([]);
+  }
 
   const refresh = useCallback(async () => {
     setError("");
@@ -43,7 +64,7 @@ export default function App() {
       ]);
       setSummary(s); setCases(c.items); setAgents(a); setScenarios(sc); setReports(r); setSources(src); setSettings(cfg);
       if (!selectedId && c.items.length) setSelectedId(c.items[0].id);
-    } catch (e) { setError(`${e.message}. Start the backend at http://localhost:8000 and retry.`); }
+    } catch (e) { setError(e.message); }
   }, [selectedId]);
 
   const loadDetail = useCallback(async (id) => {
@@ -78,12 +99,6 @@ export default function App() {
     const kind = window.prompt("Evidence type: TRANSACTION, COMMUNICATION, REGULATORY, OTHER", "TRANSACTION"); if (!kind) return;
     const text = window.prompt("Evidence summary (do not paste secrets or unnecessary personal data)"); if (!text) return;
     const provenance = { submitted_by_user: true };
-    if (kind.toUpperCase() === "COMMUNICATION") {
-      provenance.authorized = window.confirm("Confirm this communication is from an authorized archive and approved for compliance review.");
-      if (!provenance.authorized) return;
-      provenance.authorization_ref = window.prompt("Authorization or archive reference");
-      if (!provenance.authorization_ref) return;
-    }
     await act(() => request(`/cases/${detail.id}/evidence`, { method: "POST", body: JSON.stringify({ kind: kind.toUpperCase(), summary: text, source: "User submission", provenance }) }), "Evidence added.");
   }
   async function importCsv(event) {
@@ -92,7 +107,8 @@ export default function App() {
     const kind = window.prompt("Import type: transactions or communications", "transactions"); if (!kind) return;
     await act(async () => {
       const body = new FormData(); body.append("file", file);
-      const response = await fetch(`${API}/imports/${kind.toLowerCase()}?case_id=${encodeURIComponent(detail.id)}`, { method: "POST", body });
+      const token = sessionStorage.getItem("complianceApiToken");
+      const response = await fetch(`${API}/imports/${kind.toLowerCase()}?case_id=${encodeURIComponent(detail.id)}`, { method: "POST", body, headers: token ? { Authorization: `Bearer ${token}` } : {} });
       const data = await response.json(); if (!response.ok) throw new Error(data.detail || `Import failed (${response.status})`);
       setNotice(`CSV imported: ${data.valid_rows} valid rows, ${data.invalid_rows.length} retained invalid rows.`);
     }, "CSV import completed.");
@@ -132,9 +148,9 @@ export default function App() {
   return <div className="shell">
     <aside className="sidebar"><a className="brand" href="#overview" onClick={(e) => { e.preventDefault(); setPage("Overview"); }}><span className="brand-mark">C</span><span><b>COMPLIANCE</b><small>MONITORING SYSTEM</small></span></a>
       <div className="nav-label">WORKSPACE</div><nav>{nav.map(item => <button key={item} className={page === item ? "nav-link selected" : "nav-link"} onClick={() => setPage(item)}><span className="nav-glyph">{({Overview:"▦",Cases:"▤",Investigation:"⌕",Agents:"◇",Orchestration:"⇄",Scenarios:"▧", "Review queue":"☷",Reports:"▥", "Regulatory sources":"§",Settings:"⚙"})[item]}</span>{item}{item === "Review queue" && summary?.awaiting_review > 0 && <i>{summary.awaiting_review}</i>}</button>)}</nav>
-      <div className="sidebar-foot"><span className={`health-dot ${error ? "bad" : ""}`} />{error ? "API unavailable" : "Local workspace"}<small>Prototype · {settings?.demo_mode ? "Demo mode enabled" : "Demo mode off"}</small></div>
+      <div className="sidebar-foot"><span className={`health-dot ${error ? "bad" : ""}`} />{error ? "API unavailable" : "Connected workspace"}<small>Prototype · {settings?.demo_mode ? "Synthetic demo mode" : "Demo mode off"}</small></div>
     </aside>
-    <main className="main"><header className="topbar"><div><span className="crumb">OPERATIONS /</span><b>{page.toUpperCase()}</b></div><div className="top-actions"><span className="env-pill">LOCAL ENVIRONMENT</span><button className="button secondary small" onClick={refresh}>Refresh</button><span className="user-badge">OP</span></div></header>
+    <main className="main"><header className="topbar"><div><span className="crumb">OPERATIONS /</span><b>{page.toUpperCase()}</b></div><div className="top-actions"><form onSubmit={saveApiToken} className="api-token-form"><input aria-label="API access token" type="password" autoComplete="off" placeholder={tokenSet ? "API token active for this tab" : "Enter API access token"} value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} /><button className="button secondary small" type="submit" disabled={!tokenDraft}>Connect</button>{tokenSet && <button className="button secondary small" type="button" onClick={clearApiToken}>Disconnect</button>}</form><span className="env-pill">WORKSPACE</span><button className="button secondary small" onClick={refresh}>Refresh</button><span className="user-badge">OP</span></div></header>
       <section className="content">
         {error && <div className="alert error" role="alert"><b>Could not load application data</b><span>{error}</span><button onClick={refresh}>Retry</button></div>}
         {notice && <div className="alert success" role="status">{notice}<button onClick={() => setNotice("")}>Dismiss</button></div>}
@@ -153,7 +169,7 @@ export default function App() {
           <div className="case-tools"><span>Attach evidence from an authorized source or import CSV records.</span><label className="button secondary file-button">Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label></div>
           <div className="two-col"><Panel title={`Agent findings (${detail.findings.length})`}>{detail.findings.length ? <div className="finding-list">{detail.findings.map(f => <article className="finding" key={f.id}><div className="finding-head"><b><span className="agent-avatar small-avatar">{f.agent_id}</span>{agentName[f.agent_id]}</b><Badge>{f.status}</Badge></div><p>{f.summary}</p><small>{f.explanation}</small><div className="finding-meta">Evidence confidence {f.confidence} · Risk {f.risk_score} · {f.duration_ms} ms {f.model && `· ${f.model}`}</div>{f.uncertainty.length > 0 && <div className="muted">Uncertainty: {f.uncertainty.join(", ")}</div>}</article>)}</div> : <Empty title="Analysis has not run" detail="Add evidence and run the coordinated agent workflow." />}</Panel>
           <Panel title={`Evidence (${detail.evidence.length})`}>{detail.evidence.length ? detail.evidence.map(e => <div className="evidence-row" key={e.id}><Badge>{e.kind}</Badge><div><b>{e.source}</b><p>{e.summary}</p><small>{e.id} · {fmt(e.created_at)} {e.demo && "· DEMO DATA"}</small></div></div>) : <Empty title="No evidence attached" detail="Add transaction, communication or regulatory evidence to begin." />}</Panel></div>
-          <div className="two-col"><Panel title="Human review"><form className="review-form" onSubmit={submitReview}><label>Reviewer<input name="reviewer" required placeholder="Reviewer name" /></label><label>Decision<select name="decision"><option value="ACKNOWLEDGED">Acknowledge</option><option value="NEEDS_MORE_EVIDENCE">Request more evidence</option><option value="ESCALATED">Escalate</option><option value="CLOSED">Close case</option></select></label><label className="wide">Review notes<textarea name="notes" rows="3" placeholder="Record rationale and next steps" /></label><button className="button primary" disabled={busy}>Save review decision</button></form>{detail.reviews.map(r => <div className="review-history" key={r.id}><b>{r.reviewer}</b> · {r.decision}<small>{fmt(r.created_at)} · {r.notes}</small></div>)}</Panel>
+          <div className="two-col"><Panel title="Human review"><form className="review-form" onSubmit={submitReview}><label>Reviewer name (not authenticated)<input name="reviewer" required placeholder="Free-text audit label" /></label><label>Decision<select name="decision"><option value="ACKNOWLEDGED">Acknowledge</option><option value="NEEDS_MORE_EVIDENCE">Request more evidence</option><option value="ESCALATED">Escalate</option><option value="CLOSED">Close case</option></select></label><label className="wide">Review notes<textarea name="notes" rows="3" placeholder="Record rationale and next steps" /></label><button className="button primary" disabled={busy}>Save review decision</button></form>{detail.reviews.map(r => <div className="review-history" key={r.id}><b>{r.reviewer}</b> · {r.decision}<small>{fmt(r.created_at)} · {r.notes}</small></div>)}</Panel>
           <Panel title="Case activity timeline">{events.length ? <ol className="timeline">{events.map(ev => <li key={ev.id}><i /><b>{ev.event_type.replaceAll(".", " ")}</b><small>{fmt(ev.created_at)} · {ev.actor}</small><code>{JSON.stringify(ev.details)}</code></li>)}</ol> : <Empty title="No events" detail="Case lifecycle actions appear here." />}</Panel></div>
           <Panel title="Reports"><ReportList items={reports.filter(r => r.case_id === detail.id)} /></Panel></> : <Empty title="No case selected" detail="Open a case from the Cases page." />}</>}
 
@@ -175,4 +191,14 @@ export default function App() {
 function PageTitle({ eyebrow, title, desc, actions }) { return <div className="page-title"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{desc}</p></div><div>{actions}</div></div>; }
 function Panel({ title, action, children }) { return <section className="panel"><header><h2>{title}</h2>{action}</header>{children}</section>; }
 function CaseTable({ rows, select, compact = false }) { return rows.length ? <div className="table-wrap"><table><thead><tr><th>Case</th><th>Status</th><th>Priority</th><th>Risk</th><th>Confidence</th>{!compact && <th>Evidence</th>}<th>Updated</th></tr></thead><tbody>{rows.map(c => <tr key={c.id}><td><button className="case-link" onClick={() => select(c.id)}><b>{c.title}</b><small>{c.id.slice(0, 8)} {c.demo && "· DEMO"}</small></button></td><td><Badge>{c.status}</Badge></td><td><Badge>{c.priority}</Badge></td><td>{c.risk_score ?? "—"}</td><td>{c.confidence ?? "—"}</td>{!compact && <td>{c.evidence_count ?? "—"}</td>}<td>{fmt(c.updated_at)}</td></tr>)}</tbody></table></div> : <Empty title="No matching cases" detail="Create a case or adjust your search." />; }
-function ReportList({ items }) { return items.length ? <div className="table-wrap"><table><thead><tr><th>Report</th><th>Case</th><th>Generated</th><th>Downloads</th></tr></thead><tbody>{items.map(r => <tr key={r.id}><td><b>{r.title}</b></td><td>{r.case_id.slice(0, 8)}</td><td>{fmt(r.created_at)}</td><td><a className="link-btn" href={`${API}/reports/${r.id}/download?format=pdf`} target="_blank" rel="noreferrer">PDF</a> · <a className="link-btn" href={`${API}/reports/${r.id}/download?format=csv`}>CSV</a></td></tr>)}</tbody></table></div> : <Empty title="No reports generated" detail="Reports are created when a case analysis completes." />; }
+function ReportList({ items }) {
+  async function download(id, format) {
+    const token = sessionStorage.getItem("complianceApiToken");
+    const response = await fetch(`${API}/reports/${id}/download?format=${format}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!response.ok) throw new Error(`Download failed (${response.status})`);
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a"); link.href = objectUrl; link.download = `report-${id}.${format}`; link.click();
+    URL.revokeObjectURL(objectUrl);
+  }
+  return items.length ? <div className="table-wrap"><table><thead><tr><th>Report</th><th>Case</th><th>Generated</th><th>Downloads</th></tr></thead><tbody>{items.map(r => <tr key={r.id}><td><b>{r.title}</b></td><td>{r.case_id.slice(0, 8)}</td><td>{fmt(r.created_at)}</td><td><button className="link-btn" onClick={() => download(r.id, "pdf")}>PDF</button> · <button className="link-btn" onClick={() => download(r.id, "csv")}>CSV</button></td></tr>)}</tbody></table></div> : <Empty title="No reports generated" detail="Reports are created when a case analysis completes." />;
+}
